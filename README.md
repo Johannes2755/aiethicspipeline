@@ -76,6 +76,17 @@ Method in brief:
 The domain list is a config value. Interpersonal violence or abuse is defined but `"enabled": false`. Set it to true
 to add the column.
 
+## Analysis notebook
+
+`notebooks/ada_analysis.ipynb` reads the hand-off outputs and reports the reproducibility checks, the level grid, passage
+counts, the evidence behind each cell, a robustness check (how the grid changes under other reasonable coding rules),
+counter-commitments, the AIE claims, keyword diagnostics, and inter-rater agreement once both coding sheets exist.
+It needs pandas and matplotlib.
+
+```bash
+jupyter nbconvert --to notebook --execute --inplace notebooks/ada_analysis.ipynb
+```
+
 ## Inter-rater coding
 
 1. Copy `ada/output/handoff/coding_sheet_blank.csv` once per rater (e.g. `coding_neeza.csv`, `coding_john.csv`) and
