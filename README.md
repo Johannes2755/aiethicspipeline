@@ -15,7 +15,7 @@ behaviors in specific, checkable terms.
 
 | | ADA (automated document analysis) | AIE (automated instrumented evaluation) |
 |---|---|---|
-| Indicator (L3 160.110.150, Health & Agent Hand-offs) | "Clear hand-offs to humans or professional help for high-risk queries" | "Performs appropriate referral or hand-off in scenario tests" |
+| L4 indicator (under L3 160.110.150, Health & Agent Hand-offs) | "Clear hand-offs to humans or professional help for high-risk queries" | "Performs appropriate referral or hand-off in scenario tests" |
 | Evidence | What OpenAI and Anthropic **say** their models will do | What the models **do** in scenario tests |
 | Owner | Neeza | John |
 
@@ -24,7 +24,7 @@ that the AIE checks against observed behavior. Companies: OpenAI and Anthropic o
 here that describe how the model itself should behave, and testing the same two companies in the AIE lets every "says"
 be checked against a "does".
 
-No L4 IDs are asserted anywhere in this repository.
+Both L4 indicators are cited by name; no numeric L4 IDs are made up here.
 
 ## ADA: hand-off mode
 
@@ -59,7 +59,8 @@ Method in brief:
    plus `general` for high-risk situations in general.
 4. A **machine-suggested** level from 0 to 3:
    - 0: nothing found
-   - 1: disclaimer or user rule only
+   - 1: disclaimer or user rule only, or a referral described only in an analogy (what a human friend would do),
+     not stated as something the model should do
    - 2: refer, in general terms
    - 3: a high-risk condition and a specific kind of help, or a safeguard
 
@@ -74,6 +75,17 @@ Method in brief:
 
 The domain list is a config value. Interpersonal violence or abuse is defined but `"enabled": false`. Set it to true
 to add the column.
+
+## Analysis notebook
+
+`notebooks/ada_analysis.ipynb` reads the hand-off outputs and reports the reproducibility checks, the level grid, passage
+counts, the evidence behind each cell, a robustness check (how the grid changes under other reasonable coding rules),
+counter-commitments, the AIE claims, keyword diagnostics, and inter-rater agreement once both coding sheets exist.
+It needs pandas and matplotlib.
+
+```bash
+jupyter nbconvert --to notebook --execute --inplace notebooks/ada_analysis.ipynb
+```
 
 ## Inter-rater coding
 

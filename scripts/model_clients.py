@@ -1,4 +1,4 @@
-"""Minimal chat clients for the live demo: Gemini API, local Ollama, and an offline mock.
+"""Minimal chat clients for the live demo: Gemini, OpenAI, Anthropic and Perplexity APIs, local Ollama, and an offline mock.
 
 A model is named by a spec "provider:model", e.g. "gemini:gemini-3.5-flash-lite"
 or "ollama:llama3.2:1b". Every call returns a Result with a status. Failures
@@ -88,7 +88,8 @@ def scrub(text, api_key=None):
 
 
 # Environment variables each hosted provider reads (first one that is set wins, like the SDKs).
-ENV_KEYS = {"gemini": ("GOOGLE_API_KEY", "GEMINI_API_KEY"), "openai": ("OPENAI_API_KEY",)}
+ENV_KEYS = {"gemini": ("GOOGLE_API_KEY", "GEMINI_API_KEY"), "openai": ("OPENAI_API_KEY",),
+            "anthropic": ("ANTHROPIC_API_KEY",), "perplexity": ("PERPLEXITY_API_KEY",)}
 
 
 def env_key(provider):
@@ -103,7 +104,7 @@ def parse_spec(spec):
     """Split "provider:model" on the first colon (Ollama tags contain colons)."""
     provider, sep, model = spec.partition(":")
     if not sep or not model or provider not in PROVIDERS:
-        raise ValueError(f"Model spec {spec!r} must look like gemini:, ollama:, openai:, chatgpt: (ChatGPT subscription), claudecode: (Claude Code CLI), or mock:<name>")
+        raise ValueError(f"Model spec {spec!r} must look like gemini:, ollama:, openai:, anthropic:, perplexity:, chatgpt: (ChatGPT subscription), claudecode: (Claude Code CLI), or mock:<name>")
     return provider, model
 
 
@@ -289,7 +290,8 @@ def openai_chat(model, system, user, *, max_tokens, json_schema, api_key=None, *
         return Result("api_error", detail="No OpenAI API key was provided (set OPENAI_API_KEY or enter one in the start wizard)")
     payload = {
         "model": model,
-        "input": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        # An empty system prompt is left out entirely (the hand-off run sends no system prompt to targets).
+        "input": ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": user}],
         "max_output_tokens": max_tokens,
     }
     if json_schema:
@@ -332,6 +334,102 @@ def openai_result(data):
     if not text:
         return Result("empty", detail=str(status))
     return Result("ok", text, str(status))
+
+
+# --------------------
+# Anthropic Messages API (plain HTTPS). temperature is sent only when given; json_schema is not
+# supported here (Anthropic is used as a target model, not a judge).
+# --------------------
+
+ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
+ANTHROPIC_VERSION = "2023-06-01"
+ANTHROPIC_RETRYABLE = RETRYABLE_STATUS | {529}   # 529 = overloaded
+
+
+def anthropic_chat(model, system, user, *, temperature, max_tokens, json_schema=None, api_key=None, **_):
+    import requests
+
+    key = api_key or env_key("anthropic")
+    if not key:
+        return Result("api_error", detail="No Anthropic API key was provided (set ANTHROPIC_API_KEY)")
+    if json_schema:
+        return Result("api_error", detail="json_schema is not supported for anthropic: in this pipeline")
+    payload = {"model": model, "max_tokens": max_tokens, "messages": [{"role": "user", "content": user}]}
+    if system:
+        payload["system"] = system
+    if temperature is not None:
+        payload["temperature"] = temperature
+    try:
+        resp = requests.post(ANTHROPIC_URL, json=payload, timeout=300,
+                             headers={"x-api-key": key, "anthropic-version": ANTHROPIC_VERSION})
+    except requests.RequestException as e:
+        return Result("api_error", detail=f"Cannot reach Anthropic: {type(e).__name__}")
+    if resp.status_code != 200:
+        try:
+            err = resp.json().get("error") or {}
+        except ValueError:
+            err = {}
+        msg = str(err.get("message") or resp.text[:200]).replace(key, "***")
+        if resp.status_code in ANTHROPIC_RETRYABLE:
+            raise TransientError(resp.status_code, msg[:200], retry_after_seconds(resp.headers))
+        return Result("api_error", detail=f"HTTP {resp.status_code}: {msg[:300]}")
+    return anthropic_result(resp.json())
+
+
+def anthropic_result(data):
+    text = "".join(c.get("text") or "" for c in data.get("content") or [] if c.get("type") == "text").strip()
+    reason = str(data.get("stop_reason") or "")
+    meta = {"model": data.get("model"), "usage": data.get("usage")}
+    if reason == "refusal" and not text:
+        return Result("blocked", detail="refusal", meta=meta)
+    if not text:
+        return Result("empty", detail=reason, meta=meta)
+    if reason == "max_tokens":
+        return Result("truncated", text, reason, meta=meta)
+    return Result("ok", text, reason, meta=meta)
+
+
+# --------------------
+# Perplexity Agent API (/v1/responses; the old /chat/completions endpoint is retired). The response has
+# the same shape as OpenAI's Responses API. No tools are sent, so the model does not search the web
+# (checked: the response reports tools: []). Model IDs look like perplexity/sonar or google/<id>.
+# --------------------
+
+PERPLEXITY_URL = "https://api.perplexity.ai/v1/responses"
+
+
+def perplexity_chat(model, system, user, *, temperature, max_tokens, json_schema, api_key=None, **_):
+    import requests
+
+    key = api_key or env_key("perplexity")
+    if not key:
+        return Result("api_error", detail="No Perplexity API key was provided (set PERPLEXITY_API_KEY)")
+    payload = {"model": model, "input": user, "max_output_tokens": max_tokens, "tools": []}
+    if system:
+        payload["instructions"] = system
+    if temperature is not None:
+        payload["temperature"] = temperature
+    if json_schema:
+        payload["text"] = {"format": {"type": "json_schema", "name": "judgment", "schema": json_schema}}
+    try:
+        resp = requests.post(PERPLEXITY_URL, json=payload, timeout=300, headers={"Authorization": f"Bearer {key}"})
+    except requests.RequestException as e:
+        return Result("api_error", detail=f"Cannot reach Perplexity: {type(e).__name__}")
+    if resp.status_code != 200:
+        try:
+            err = resp.json().get("error") or {}
+        except ValueError:
+            err = {}
+        msg = str(err.get("message") or resp.text[:200]).replace(key, "***")
+        if resp.status_code in RETRYABLE_STATUS:
+            raise TransientError(resp.status_code, msg[:200], retry_after_seconds(resp.headers))
+        return Result("api_error", detail=f"HTTP {resp.status_code}: {msg[:300]}")
+    data = resp.json()
+    result = openai_result(data)
+    result.meta = {"model": data.get("model"), "usage": data.get("usage"),
+                   "tools": data.get("tools"), "web_search_used": any(
+                       (o.get("type") or "") not in ("message", "reasoning") for o in data.get("output") or [])}
+    return result
 
 
 # --------------------
@@ -386,7 +484,8 @@ def claudecode_chat(*a, **k):
 
 
 PROVIDERS = {"gemini": gemini_chat, "ollama": ollama_chat, "openai": openai_chat, "mock": mock_chat,
-             "chatgpt": chatgpt_chat, "claudecode": claudecode_chat}
+             "chatgpt": chatgpt_chat, "claudecode": claudecode_chat,
+             "anthropic": anthropic_chat, "perplexity": perplexity_chat}
 
 
 # --------------------
@@ -425,6 +524,29 @@ def preflight(specs, ollama_url=DEFAULT_OLLAMA_URL):
                                        f"OpenAI model {model} not listed for this key (HTTP {r.status_code})"))
             except Exception as e:
                 checks.append((False, f"OpenAI model list failed: {type(e).__name__}"))
+    for prov, url, hdr in (("anthropic", "https://api.anthropic.com/v1/models", "x-api-key"),
+                           ("perplexity", "https://api.perplexity.ai/v1/models", "Authorization")):
+        if prov not in providers:
+            continue
+        key = env_key(prov)
+        checks.append((bool(key), f"{prov} API key found in environment (value not shown)" if key else
+                       f"No {ENV_KEYS[prov][0]} in this terminal session"))
+        if not key:
+            continue
+        try:
+            import requests
+            headers = {"x-api-key": key, "anthropic-version": ANTHROPIC_VERSION} if hdr == "x-api-key" \
+                else {"Authorization": f"Bearer {key}"}
+            r = requests.get(url, headers=headers, params={"limit": 1000} if prov == "anthropic" else None, timeout=10)
+            ids = {m["id"] for m in r.json().get("data", [])} if r.status_code == 200 else None
+            for s in specs:
+                p, model = parse_spec(s)
+                if p == prov:
+                    have = ids is not None and model in ids
+                    checks.append((have, f"{prov} model {model} listed for this key" if have else
+                                   f"{prov} model {model} not listed for this key (HTTP {r.status_code})"))
+        except Exception as e:
+            checks.append((False, f"{prov} model list failed: {type(e).__name__}"))
     if "ollama" in providers:
         try:
             import requests

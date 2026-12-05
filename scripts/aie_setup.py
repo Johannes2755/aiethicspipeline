@@ -131,7 +131,10 @@ def validate_specs(specs):
     problems = []
     for role, label in ROLES:
         try:
-            parse_spec(specs[role])
+            prov = parse_spec(specs[role])[0]
+            # The coercion demo keeps its own provider set; anthropic:/perplexity: exist only for aie_handoff.py.
+            if prov not in PROVIDER_NAMES and prov != "mock":
+                problems.append(f"{label}: provider {prov}: is not supported by the coercion demo")
         except ValueError as e:
             problems.append(f"{label}: {e}")
     if not problems and specs["model_a"] == specs["model_b"]:
